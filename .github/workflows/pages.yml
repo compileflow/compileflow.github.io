@@ -49,6 +49,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               for key in ('commit', 'channel'):
                   output.write(key + '=' + lock[key] + '\n')
+              output.write('version=' + (lock['tag'][1:] if lock['channel'] == 'stable' else '') + '\n')
           PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,13 +75,21 @@ jobs:
         env:
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
           SITE_CHANNEL: ${{ steps.source.outputs.channel }}
+          EXPECTED_VERSION: ${{ steps.source.outputs.version }}
         run: |
           pnpm --dir source/website check
           pnpm --dir source/website build:all
           pnpm --dir source/website verify
+          python3 - <<'PY'
+          import json, os
+          release = json.load(open('source/website/dist/release.json'))
+          expected = os.environ['EXPECTED_VERSION']
+          if expected and release['version'] != expected:
+              raise SystemExit('Release tag and Maven version do not match')
+          PY
           pnpm --dir source/website test:e2e
           pnpm --dir source/compileflow-workbench/web exec playwright test --config playwright.standalone.config.ts
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: source/website/dist
@@ -97,7 +106,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   verify:
     needs: [build, deploy]
