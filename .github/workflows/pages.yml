@@ -1,6 +1,7 @@
 name: CompileFlow website
 
 on:
+  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -9,11 +10,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: compileflow-pages
+  group: compileflow-pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      channel: ${{ steps.source.outputs.channel }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -75,11 +79,14 @@ jobs:
           pnpm --dir source/website build:all
           pnpm --dir source/website verify
           pnpm --dir source/website test:e2e
+          pnpm --dir source/compileflow-workbench/web exec playwright test --config playwright.standalone.config.ts
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: source/website/dist
 
   deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -91,3 +98,40 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+  verify:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      EXPECTED_COMMIT: ${{ needs.build.outputs.commit }}
+      EXPECTED_CHANNEL: ${{ needs.build.outputs.channel }}
+    steps:
+      - name: Verify the published revision and entry points
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          origin = 'https://compileflow.github.io'
+          commit = os.environ['EXPECTED_COMMIT']
+          channel = os.environ['EXPECTED_CHANNEL']
+          def fetch(path):
+              request = urllib.request.Request(origin + path, headers={'Cache-Control': 'no-cache'})
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  assert response.status == 200, path
+                  return response.read(1024 * 1024)
+          for attempt in range(18):
+              try:
+                  release = json.loads(fetch('/release.json?commit=' + commit))
+                  assert release['commit'] == commit, 'Previous revision is still being served'
+                  assert release['channel'] == channel, 'Unexpected release channel'
+                  assert release['repository'] == 'alibaba/compileflow'
+                  for path in ('/', '/zh/', '/docs/quick-start/', '/zh/docs/quick-start/', '/workbench/'):
+                      fetch(path)
+                  print('Verified public revision ' + commit + ' (' + channel + ')')
+                  break
+              except (OSError, ValueError, AssertionError, KeyError) as error:
+                  if attempt == 17:
+                      raise
+                  print('Waiting for published revision:', error)
+                  time.sleep(5)
+          PY
