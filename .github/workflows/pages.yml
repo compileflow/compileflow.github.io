@@ -1,0 +1,93 @@
+name: CompileFlow website
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compileflow-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ASTRO_TELEMETRY_DISABLED: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve and verify source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          lock = json.load(open('source.lock.json'))
+          assert lock['repository'] == 'alibaba/compileflow'
+          assert re.fullmatch(r'[0-9a-f]{40}', lock['commit'])
+          assert lock['channel'] in ('preview', 'stable')
+          if lock['channel'] == 'stable':
+              tag = lock['tag']
+              assert re.fullmatch(r'v[0-9]+[.][0-9]+[.][0-9]+', tag)
+              release = json.loads(subprocess.check_output(['gh', 'api', 'repos/alibaba/compileflow/releases/tags/' + tag]))
+              assert not release['draft'] and not release['prerelease'] and release['tag_name'] == tag
+              refs = subprocess.check_output(['git', 'ls-remote', 'https://github.com/alibaba/compileflow.git', 'refs/tags/' + tag, 'refs/tags/' + tag + '^{}'], text=True)
+              entries = dict((ref, sha) for sha, ref in (line.split() for line in refs.splitlines()))
+              assert entries.get('refs/tags/' + tag + '^{}', entries.get('refs/tags/' + tag)) == lock['commit']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for key in ('commit', 'channel'):
+                  output.write(key + '=' + lock[key] + '\n')
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alibaba/compileflow
+          ref: ${{ steps.source.outputs.commit }}
+          path: source
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 11.11.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: source/website/.node-version
+          cache: pnpm
+          cache-dependency-path: |
+            source/website/pnpm-lock.yaml
+            source/compileflow-workbench/pnpm-lock.yaml
+      - run: |
+          pnpm --dir source/compileflow-workbench install --frozen-lockfile
+          pnpm --dir source/website install --frozen-lockfile
+          pnpm --dir source/website exec playwright install --with-deps chromium
+      - name: Build and verify
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SITE_CHANNEL: ${{ steps.source.outputs.channel }}
+        run: |
+          pnpm --dir source/website check
+          pnpm --dir source/website build:all
+          pnpm --dir source/website verify
+          pnpm --dir source/website test:e2e
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: source/website/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
