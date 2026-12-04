@@ -71,6 +71,10 @@ jobs:
           pnpm --dir source/compileflow-workbench install --frozen-lockfile
           pnpm --dir source/website install --frozen-lockfile
           pnpm --dir source/website exec playwright install --with-deps chromium
+      - name: Audit selected dependencies
+        run: |
+          pnpm --dir source/website audit --registry=https://registry.npmjs.org --audit-level high
+          pnpm --dir source/compileflow-workbench audit --registry=https://registry.npmjs.org --audit-level high
       - name: Build and verify
         env:
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
