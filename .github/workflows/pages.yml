@@ -71,6 +71,7 @@ jobs:
           pnpm --dir source/compileflow-workbench install --frozen-lockfile
           pnpm --dir source/website install --frozen-lockfile
           pnpm --dir source/website exec playwright install --with-deps chromium
+          pnpm --dir source/compileflow-workbench/web exec playwright install --with-deps chromium
       - name: Audit selected dependencies
         run: |
           pnpm --dir source/website audit --registry=https://registry.npmjs.org --audit-level high
