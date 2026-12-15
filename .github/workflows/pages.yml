@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: compileflow-pages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test preview selection
+        run: python3 -B -m unittest test_preview
       - name: Resolve and verify source
         id: source
         env:
@@ -82,12 +84,22 @@ jobs:
           SITE_CHANNEL: ${{ steps.source.outputs.channel }}
           EXPECTED_VERSION: ${{ steps.source.outputs.version }}
         run: |
-          pnpm --dir source/website check
-          pnpm --dir source/website build:all
-          pnpm --dir source/website verify
+          verified=$(jq -r '.scripts | has("build:verified")' source/website/package.json)
+          if [[ "$verified" == true ]]; then
+            pnpm --dir source/website build:verified
+          else
+            # Older source locks must remain deployable during rollback.
+            pnpm --dir source/website check
+            pnpm --dir source/website build:all
+            pnpm --dir source/website verify
+          fi
           python3 - <<'PY'
           import json, os
           release = json.load(open('source/website/dist/release.json'))
+          lock = json.load(open('source.lock.json'))
+          for field in ('repository', 'commit', 'channel'):
+              if release.get(field) != lock[field]:
+                  raise SystemExit(f'Website {field} does not match the source lock')
           expected = os.environ['EXPECTED_VERSION']
           if expected and release['version'] != expected:
               raise SystemExit('Release tag and Maven version do not match')
@@ -110,18 +122,20 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Confirm this revision is still the tip of main
+        run: |
+          current=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::error::The site has advanced. Deploy the latest main revision."
+            exit 1
+          fi
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
-  verify:
-    needs: [build, deploy]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      EXPECTED_COMMIT: ${{ needs.build.outputs.commit }}
-      EXPECTED_CHANNEL: ${{ needs.build.outputs.channel }}
-    steps:
       - name: Verify the published revision and entry points
+        timeout-minutes: 5
+        env:
+          EXPECTED_COMMIT: ${{ needs.build.outputs.commit }}
+          EXPECTED_CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
           python3 - <<'PY'
           import json, os, time, urllib.request
